@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -21,6 +22,15 @@ STATUSES = {"pending", "running", "completed", "failed", "skipped", "interrupted
 class PublishError(RuntimeError):
     pass
 
+def redact_text(value):
+    if not value:
+        return ""
+    out = re.sub(r"https?://[^\s/@:]+:[^\s/@]+@", "https://<redacted>:<redacted>@", str(value))
+    out = re.sub(r"https?://[^\s/@]+@", "https://<redacted>@", out)
+    out = re.sub(r"(?i)(token|password|passwd|secret|bearer|key|credential)\s*[=:]\s*[^\s&;,]+", r"\1=<redacted>", out)
+    out = re.sub(r"(?i)(?:ghp_|github_pat_|glpat-|xox[baprs]-|akia)[A-Za-z0-9_-]{4,}", "<redacted>", out)
+    return " ".join(out.split())
+
 
 def git(cwd, *args, reason="Git operation failed", stdin=None, accepted=(0,)):
     # Git handles configured authentication. Neither its diagnostics nor tracing
@@ -32,14 +42,17 @@ def git(cwd, *args, reason="Git operation failed", stdin=None, accepted=(0,)):
     env.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never")
     try:
         result = subprocess.run(["git", *args], cwd=cwd, env=env, input=stdin,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, timeout=20)
     except subprocess.TimeoutExpired:
         raise PublishError(f"{reason}: timed out") from None
     except OSError:
         raise PublishError(f"{reason}: git unavailable") from None
     if result.returncode not in accepted:
-        raise PublishError(f"{reason}: git exited {result.returncode}")
+        cmd_text = " ".join(redact_text(arg) for arg in args)
+        err_text = redact_text(result.stderr)
+        suffix = f" ({err_text})" if err_text else ""
+        raise PublishError(f"{reason} [{cmd_text}]: git exited {result.returncode}{suffix}")
     return result
 
 

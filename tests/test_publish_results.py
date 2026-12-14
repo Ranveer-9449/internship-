@@ -79,7 +79,7 @@ def test_push_failure_keeps_commit_and_redacts_git_output(repositories, tmp_path
     dummy_credentials.write_text(f"https://tester:{secret}@example.invalid\n", encoding="utf-8")
     (out / "STATUS.md").write_text("waiting\n", encoding="utf-8")
     hook = remote / "hooks" / "pre-receive"
-    hook.write_bytes(f"#!/bin/sh\nprintf '%s\\n' '{secret}' >&2\nexit 1\n".encode())
+    hook.write_bytes(f"#!/bin/sh\nprintf 'secret=%s\\n' '{secret}' >&2\nexit 1\n".encode())
     hook.chmod(0o755)
 
     assert not publish(out, repo)
@@ -154,3 +154,27 @@ def test_publication_intervals_job_completion_and_disable(tmp_path, monkeypatch)
         notes.tick(current)
         notes.job_finished("sweep", "completed")
     assert calls == [("ping", False), ("ping", False)]
+def test_publish_failure_includes_stderr_and_redacts_url(repositories, tmp_path, capsys):
+    repo, remote = repositories
+    token = "ghp_syntheticSecretToken98765"
+    out = tmp_path / "night"
+    out.mkdir()
+    (out / "STATUS.md").write_text("waiting\n", encoding="utf-8")
+
+    git(repo, "remote", "set-url", "origin", f"https://{token}@example.invalid/owner/repo.git")
+    assert not publish(out, repo)
+    err_url = capsys.readouterr().err
+    assert "publish failed:" in err_url
+    assert "example.invalid" in err_url
+    assert token not in err_url
+
+    git(repo, "remote", "set-url", "origin", str(remote))
+    hook = remote / "hooks" / "pre-receive"
+    hook.write_bytes(f"#!/bin/sh\necho remote rejected token={token} >&2\nexit 1\n".encode())
+    hook.chmod(0o755)
+    assert not publish(out, repo)
+    err_hook = capsys.readouterr().err
+    assert "publish failed:" in err_hook
+    assert "remote rejected" in err_hook
+    assert "<redacted>" in err_hook
+    assert token not in err_hook
