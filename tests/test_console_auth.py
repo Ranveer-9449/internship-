@@ -354,3 +354,29 @@ def test_missing_key_file_setting_fails_closed(monkeypatch):
             async with client.get(url + "/", headers=authorization("arbitrary")) as reply:
                 assert reply.status == 401
     asyncio.run(run())
+
+
+def test_null_byte_in_console_auth_middleware_rejected():
+    from types import SimpleNamespace
+    from console.auth import ConsoleAuth
+
+    auth = ConsoleAuth.__new__(ConsoleAuth)
+    called = False
+
+    async def handler(req):
+        nonlocal called
+        called = True
+        return web.Response(text="ok")
+
+    async def run():
+        for raw_path in ("/healthz%00", "/healthz\x00"):
+            req = SimpleNamespace(raw_path=raw_path, method="GET", match_info=SimpleNamespace(route=SimpleNamespace(name="healthz")))
+            try:
+                await auth.middleware(req, handler)
+            except web.HTTPBadRequest as exc:
+                assert exc.status == 400
+            else:
+                raise AssertionError(f"Expected 400 for {raw_path!r}")
+        assert not called
+
+    asyncio.run(run())
